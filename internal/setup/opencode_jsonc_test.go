@@ -44,7 +44,7 @@ func TestOpenCodeMCPSetupPreservesJSONC(t *testing.T) {
 				return os.WriteFile(name, data, mode)
 			}
 			result, err := Install("opencode")
-			if err != nil || !result.MCPConfigured || !result.TUIPluginEnabled || result.Files != 3 {
+			if err != nil || !result.MCPConfigured || !result.TUIPluginEnabled || !result.CLIPluginEnabled || result.Files != 4 {
 				t.Fatalf("setup: %+v, %v", result, err)
 			}
 			after, err := os.ReadFile(path)

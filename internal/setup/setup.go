@@ -66,6 +66,7 @@ var (
 	jsonMarshalIndentFn                = json.MarshalIndent
 	injectOpenCodeMCPFn                = injectOpenCodeMCP
 	injectOpenCodeTUIPluginFn          = injectOpenCodeTUIPlugin
+	injectOpenCodeCLIPluginFn          = injectOpenCodeCLIPlugin
 	injectGeminiMCPFn                  = injectGeminiMCP
 	writeGeminiSystemPromptFn          = writeGeminiSystemPrompt
 	writeCodexMemoryInstructionFilesFn = writeCodexMemoryInstructionFiles
@@ -98,6 +99,7 @@ type Result struct {
 	Files            int
 	MCPConfigured    bool
 	TUIPluginEnabled bool
+	CLIPluginEnabled bool
 }
 
 const claudeCodeMarketplace = "Gentleman-Programming/engram"
@@ -553,7 +555,8 @@ func installOpenCode() (*Result, error) {
 		return nil, fmt.Errorf("write %s: %w", dest, err)
 	}
 
-	// Register engram MCP server in opencode.json and the subagent monitor in tui.json.
+	// Register engram MCP server in opencode.json and the subagent monitor in
+	// tui.json (OpenCode 1.x) and cli.json (OpenCode 2.x).
 	files := 1
 	mcpConfigured := false
 	if err := injectOpenCodeMCPFn(); err != nil {
@@ -576,12 +579,22 @@ func installOpenCode() (*Result, error) {
 		tuiEnabled = true
 	}
 
+	cliEnabled := false
+	if err := injectOpenCodeCLIPluginFn(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not enable subagent monitor in cli.json: %v\n", err)
+		fmt.Fprintf(os.Stderr, "  Add manually to your cli.json under \"plugins\": [%q]\n", openCodeSubagentStatuslinePlugin)
+	} else {
+		files++
+		cliEnabled = true
+	}
+
 	return &Result{
 		Agent:            "opencode",
 		Destination:      dir,
 		Files:            files,
 		MCPConfigured:    mcpConfigured,
 		TUIPluginEnabled: tuiEnabled,
+		CLIPluginEnabled: cliEnabled,
 	}, nil
 }
 
@@ -614,6 +627,43 @@ func injectOpenCodeTUIPlugin() error {
 		return fmt.Errorf("marshal plugin block: %w", err)
 	}
 	config["plugin"] = json.RawMessage(pluginsJSON)
+
+	return writeOpenCodeJSONCConfig(configPath, config)
+}
+
+// injectOpenCodeCLIPlugin adds the subagent monitor package to cli.json, the
+// OpenCode 2.x terminal client configuration. V2 reads cli.json and ignores
+// tui.json once cli.json exists, so this is the 2.x counterpart of the TUI
+// writer above; both can carry the entry without conflict (1.x keeps reading
+// tui.json). It preserves the existing config and only appends the package
+// when missing.
+func injectOpenCodeCLIPlugin() error {
+	configPath := openCodeCLIConfigPath()
+
+	config, err := readOpenCodeJSONCConfig(configPath)
+	if err != nil {
+		return err
+	}
+
+	var plugins []string
+	if raw, exists := config["plugins"]; exists {
+		if err := json.Unmarshal(raw, &plugins); err != nil {
+			return fmt.Errorf("parse plugins block: %w", err)
+		}
+	}
+
+	for _, plugin := range plugins {
+		if plugin == openCodeSubagentStatuslinePlugin {
+			return nil
+		}
+	}
+
+	plugins = append(plugins, openCodeSubagentStatuslinePlugin)
+	pluginsJSON, err := jsonMarshalFn(plugins)
+	if err != nil {
+		return fmt.Errorf("marshal plugins block: %w", err)
+	}
+	config["plugins"] = json.RawMessage(pluginsJSON)
 
 	return writeOpenCodeJSONCConfig(configPath, config)
 }
@@ -758,6 +808,12 @@ func openCodeTUIConfigPath() string {
 		return jsonc
 	}
 	return filepath.Join(dir, "tui.json")
+}
+
+// openCodeCLIConfigPath returns the path to the OpenCode 2.x terminal client
+// configuration. Unlike tui.json(c), cli.json is a single global file.
+func openCodeCLIConfigPath() string {
+	return filepath.Join(openCodeConfigDir(), "cli.json")
 }
 
 // openCodeConfigDir returns the directory containing the OpenCode config.

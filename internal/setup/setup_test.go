@@ -1289,8 +1289,8 @@ func TestInstallOpenCodeSuccessAndMCPRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installOpenCode failed: %v", err)
 	}
-	if result.Files != 3 {
-		t.Fatalf("expected 3 files after MCP + TUI registration, got %d", result.Files)
+	if result.Files != 4 {
+		t.Fatalf("expected 4 files after MCP + TUI + CLI registration, got %d", result.Files)
 	}
 	if !result.MCPConfigured {
 		t.Fatal("expected successful OpenCode install to report MCP configuration")
@@ -1337,7 +1337,30 @@ func TestInstallOpenCodeSuccessAndMCPRegistered(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("expected %q plugin registration", openCodeSubagentStatuslinePlugin)
+		t.Fatalf("expected %q plugin registration in tui.json", openCodeSubagentStatuslinePlugin)
+	}
+
+	cliRaw, err := os.ReadFile(filepath.Join(xdg, "opencode", "cli.json"))
+	if err != nil {
+		t.Fatalf("read opencode cli config: %v", err)
+	}
+	var cliCfg map[string]any
+	if err := json.Unmarshal(cliRaw, &cliCfg); err != nil {
+		t.Fatalf("parse opencode cli config: %v", err)
+	}
+	cliPlugins, ok := cliCfg["plugins"].([]any)
+	if !ok {
+		t.Fatalf("expected plugins array in cli.json")
+	}
+	var cliFound bool
+	for _, plugin := range cliPlugins {
+		if plugin == openCodeSubagentStatuslinePlugin {
+			cliFound = true
+			break
+		}
+	}
+	if !cliFound {
+		t.Fatalf("expected %q plugin registration in cli.json", openCodeSubagentStatuslinePlugin)
 	}
 }
 
@@ -1384,8 +1407,8 @@ func TestInstallOpenCodeMCPInjectionFailureIsNonFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected non-fatal MCP injection failure, got %v", err)
 	}
-	if result.Files != 2 {
-		t.Fatalf("expected plugin file + TUI config when MCP injection fails, got %d", result.Files)
+	if result.Files != 3 {
+		t.Fatalf("expected plugin file + TUI and CLI config when MCP injection fails, got %d", result.Files)
 	}
 	if result.MCPConfigured {
 		t.Fatal("expected failed OpenCode MCP injection to remain unconfigured")
@@ -1405,8 +1428,8 @@ func TestInstallOpenCodeTUIInjectionFailureIsNonFatal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected non-fatal TUI injection failure, got %v", err)
 	}
-	if result.Files != 2 {
-		t.Fatalf("expected plugin file + MCP config when TUI injection fails, got %d", result.Files)
+	if result.Files != 3 {
+		t.Fatalf("expected plugin file + MCP and CLI config when TUI injection fails, got %d", result.Files)
 	}
 	if !result.MCPConfigured {
 		t.Fatal("expected successful OpenCode MCP injection to report configuration")
@@ -1427,6 +1450,9 @@ func TestInstallOpenCodeBothInjectionFailuresAreNonFatal(t *testing.T) {
 	injectOpenCodeTUIPluginFn = func() error {
 		return errors.New("cannot write tui config")
 	}
+	injectOpenCodeCLIPluginFn = func() error {
+		return errors.New("cannot write cli config")
+	}
 
 	result, err := installOpenCode()
 	if err != nil {
@@ -1441,6 +1467,9 @@ func TestInstallOpenCodeBothInjectionFailuresAreNonFatal(t *testing.T) {
 	if result.TUIPluginEnabled {
 		t.Fatal("expected failed OpenCode TUI injection to remain disabled")
 	}
+	if result.CLIPluginEnabled {
+		t.Fatal("expected failed OpenCode CLI injection to remain disabled")
+	}
 }
 
 func TestOpenCodeJSONCCharacterization(t *testing.T) {
@@ -1450,16 +1479,17 @@ func TestOpenCodeJSONCCharacterization(t *testing.T) {
 	}{
 		{"MCP", "opencode.jsonc", "mcp", `{"mcp":{"engram":{"command":["custom"],"enabled":false}}}`, injectOpenCodeMCP},
 		{"TUI", "tui.jsonc", "plugin", `{"plugin":["existing","opencode-subagent-statusline"]}`, injectOpenCodeTUIPlugin},
+		{"CLI", "cli.json", "plugins", `{"plugins":["existing","opencode-subagent-statusline"]}`, injectOpenCodeCLIPlugin},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
 			scenarios := []string{"noop", "precision", "read", "parse", "section", "entry", "write", "root null", "section null"}
-			if agent.name == "TUI" {
+			if agent.name == "TUI" || agent.name == "CLI" {
 				scenarios = append(scenarios, "block", "marshal")
 			}
 			for _, scenario := range scenarios {
 				t.Run(scenario, func(t *testing.T) {
-					if agent.name == "TUI" && scenario == "entry" {
-						t.Skip("TUI has no entry serialization")
+					if (agent.name == "TUI" || agent.name == "CLI") && scenario == "entry" {
+						t.Skip("TUI/CLI have no entry serialization")
 					}
 					resetSetupSeams(t)
 					useIsolatedProfile(t)
@@ -1505,7 +1535,7 @@ func TestOpenCodeJSONCCharacterization(t *testing.T) {
 					}
 					jsonMarshalFn = func(v any) ([]byte, error) {
 						marshals++
-						if scenario == "entry" || scenario == "block" && (agent.name == "TUI" || marshals == 2) {
+						if scenario == "entry" || scenario == "block" && (agent.name == "TUI" || agent.name == "CLI" || marshals == 2) {
 							return nil, cause
 						}
 						return json.Marshal(v)
@@ -1535,7 +1565,7 @@ func TestOpenCodeJSONCCharacterization(t *testing.T) {
 						defer func() { panicked = recover() != nil }()
 						err = agent.inject()
 					}()
-					wantPanic := scenario == "root null" && agent.name == "TUI"
+					wantPanic := scenario == "root null" && (agent.name == "TUI" || agent.name == "CLI")
 					if panicked != wantPanic {
 						t.Fatalf("panic = %v, want %v", panicked, wantPanic)
 					}
@@ -1587,7 +1617,7 @@ func TestOpenCodeJSONCCharacterization(t *testing.T) {
 					if readErr != nil {
 						t.Fatal(readErr)
 					}
-					changed := scenario == "precision" || scenario == "section null" && agent.name == "TUI"
+					changed := scenario == "precision" || scenario == "section null" && (agent.name == "TUI" || agent.name == "CLI")
 					if !changed {
 						after, statErr := os.Stat(path)
 						if statErr != nil || !os.SameFile(before, after) || string(data) != original {
@@ -1758,6 +1788,99 @@ func TestInjectOpenCodeTUIPluginConfigErrors(t *testing.T) {
 		err := injectOpenCodeTUIPlugin()
 		if err == nil || !strings.Contains(err.Error(), "parse plugin block") {
 			t.Fatalf("expected parse plugin block error, got %v", err)
+		}
+	})
+}
+
+func TestInjectOpenCodeCLIPluginPreservesExistingAndIsIdempotent(t *testing.T) {
+	resetSetupSeams(t)
+	home := useTestHome(t)
+	runtimeGOOS = "linux"
+	xdg := filepath.Join(home, "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	configPath := filepath.Join(xdg, "opencode", "cli.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	initial := `{"theme":"dark","plugins":["existing-plugin"]}`
+	if err := os.WriteFile(configPath, []byte(initial), 0644); err != nil {
+		t.Fatalf("write initial config: %v", err)
+	}
+
+	if err := injectOpenCodeCLIPlugin(); err != nil {
+		t.Fatalf("injectOpenCodeCLIPlugin failed: %v", err)
+	}
+	if err := injectOpenCodeCLIPlugin(); err != nil {
+		t.Fatalf("injectOpenCodeCLIPlugin should be idempotent: %v", err)
+	}
+
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read updated config: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse updated config: %v", err)
+	}
+	if cfg["theme"] != "dark" {
+		t.Fatalf("expected unrelated cli.json settings to be preserved, got %v", cfg)
+	}
+	plugins, ok := cfg["plugins"].([]any)
+	if !ok {
+		t.Fatalf("expected plugins array")
+	}
+	if len(plugins) != 2 {
+		t.Fatalf("expected 2 plugins, got %v", plugins)
+	}
+	if plugins[0] != "existing-plugin" {
+		t.Fatalf("expected existing plugin to be preserved, got %v", plugins)
+	}
+	if plugins[1] != openCodeSubagentStatuslinePlugin {
+		t.Fatalf("expected %q to be appended, got %v", openCodeSubagentStatuslinePlugin, plugins)
+	}
+}
+
+func TestInjectOpenCodeCLIPluginConfigErrors(t *testing.T) {
+	t.Run("invalid root json", func(t *testing.T) {
+		resetSetupSeams(t)
+		home := useTestHome(t)
+		runtimeGOOS = "linux"
+		xdg := filepath.Join(home, "xdg")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+
+		configPath := filepath.Join(xdg, "opencode", "cli.json")
+		if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+			t.Fatalf("mkdir config dir: %v", err)
+		}
+		if err := os.WriteFile(configPath, []byte("{"), 0644); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		err := injectOpenCodeCLIPlugin()
+		if err == nil || !strings.Contains(err.Error(), "parse config") {
+			t.Fatalf("expected parse config error, got %v", err)
+		}
+	})
+
+	t.Run("invalid plugins block", func(t *testing.T) {
+		resetSetupSeams(t)
+		home := useTestHome(t)
+		runtimeGOOS = "linux"
+		xdg := filepath.Join(home, "xdg")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+
+		configPath := filepath.Join(xdg, "opencode", "cli.json")
+		if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+			t.Fatalf("mkdir config dir: %v", err)
+		}
+		if err := os.WriteFile(configPath, []byte(`{"plugins":{"bad":true}}`), 0644); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		err := injectOpenCodeCLIPlugin()
+		if err == nil || !strings.Contains(err.Error(), "parse plugins block") {
+			t.Fatalf("expected parse plugins block error, got %v", err)
 		}
 	})
 }
